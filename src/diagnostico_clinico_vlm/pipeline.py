@@ -1,0 +1,105 @@
+"""
+Pipeline principal: orquesta todo el flujo de Diagnóstico Clínico VLM.
+
+Uso:
+    python -m diagnostico_clinico_vlm.pipeline
+"""
+
+import os
+
+import numpy as np
+
+from .config import EMBEDDINGS_FILE
+from .data_loader import download_sample_nih, load_pairs_from_csv
+from .encoders import image_to_embedding, load_clip_model
+from .evaluation import precision_at_k, train_simple_classifier
+from .indexer import build_and_save_embeddings, build_faiss_index, load_embeddings
+from .search import search_by_image, search_by_text
+from .utils import ensure_env_key
+
+
+def main(use_sample: bool = True) -> None:
+    """
+    Orquesta todo el pipeline y, si use_sample=True, intenta descargar
+    un sample desde HF.
+    """
+    # 1) Configuración clave OpenAI
+    key = ensure_env_key()
+
+    # 2) Cargar encoder visual CLIP
+    clip_model = load_clip_model()
+
+    # 3) Obtener CSV de datos
+    if use_sample:
+        print(
+            "use_sample=True -> intentando bajar sample desde Hugging Face "
+            "(requiere 'datasets' y 'requests')."
+        )
+        csv_path = download_sample_nih(n_samples=200)
+        if csv_path is None:
+            print("Fallo al descargar sample; saliendo.")
+            return
+    else:
+        from .config import DATA_CSV
+
+        csv_path = DATA_CSV
+
+    # 4) Cargar dataset
+    try:
+        df = load_pairs_from_csv(csv_path)
+    except Exception as e:
+        print("Error cargando CSV:", e)
+        return
+
+    # 5) Build embeddings (si ya existen, las cargamos)
+    if os.path.exists(EMBEDDINGS_FILE):
+        img_embs, text_embs, ids, metas = load_embeddings()
+    else:
+        print("Creando embeddings (esto llamará a OpenAI y puede descargar modelos)...")
+        img_embs, text_embs, ids, metas = build_and_save_embeddings(df, clip_model)
+
+    # 6) Construir índice FAISS (image embeddings)
+    idx_img = build_faiss_index(img_embs, use_ivf=False)
+    print("FAISS index creado con", idx_img.ntotal, "vectores.")
+
+    # 7) Evaluación rápida
+    for k in (1, 3, 5):
+        p = precision_at_k(idx_img, img_embs, ids, metas, k=k)
+        print(f"Precision@{k}: {p:.4f}")
+
+    # 8) Entrenar clasificador simple
+    clf, label2id = train_simple_classifier(img_embs, metas)
+
+    # 9) Ejemplo de búsqueda por imagen (primera muestra)
+    sample_image = df.iloc[0]["image_path"]
+    print("\nEjemplo: búsqueda por imagen (query):", sample_image)
+    q_emb = image_to_embedding(clip_model, sample_image)
+    res = search_by_image(idx_img, q_emb, ids, metas, k=5)
+    for r in res:
+        print(
+            f"- {r['id']} (score={r['score']:.4f}) "
+            f"-> {r['metadata'].get('diagnostico')}"
+        )
+
+    # 10) Ejemplo de búsqueda por texto
+    if key:
+        print("\nEjemplo: búsqueda por texto: 'Neumonía lobar derecha'")
+        tres = search_by_text("Neumonía lobar derecha", text_embs, ids, metas, k=5)
+        for r in tres:
+            print(
+                f"- {r['id']} (score={r['score']:.4f}) "
+                f"-> {r['metadata'].get('diagnostico')}"
+            )
+
+    # 11) Checklist final
+    print("\nChecklist de buenas prácticas (verifica cada punto manualmente):")
+    print("- Anonimización de PHI: revisa tu CSV y metadatos. (NO automatizado aquí)")
+    print("- Normalización de embeddings: (textos e imágenes L2-normalizados)")
+    print("- Registro de metadatos y trazabilidad: (metadata guardada junto a embeddings)")
+    print("- Versionado de modelos: recuerda anotar MODEL_CLIP y OPENAI_MODEL usados.")
+    print("- Seguridad de claves: usa variables de entorno o secret manager en producción.")
+    print("- Evaluación clínica: coordinar con especialistas para validar resultados.")
+
+
+if __name__ == "__main__":
+    main()
