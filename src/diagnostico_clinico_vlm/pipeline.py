@@ -7,8 +7,6 @@ Uso:
 
 import os
 
-import numpy as np
-
 from .config import EMBEDDINGS_FILE
 from .data_loader import download_sample_nih, load_pairs_from_csv
 from .encoders import image_to_embedding, load_clip_model

@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from .config import EMBEDDINGS_DIR, EMBEDDINGS_FILE
+from .config import EMBEDDINGS_FILE
 from .encoders import image_to_embedding, text_to_embedding_openai
 
 
