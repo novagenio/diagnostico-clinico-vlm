@@ -3,10 +3,11 @@ Módulo de carga de datos: lectura de CSV y descarga de samples desde Hugging Fa
 """
 
 import csv
+import io
 import os
-from shutil import copyfile
 
 import pandas as pd
+from PIL import Image
 
 from .config import DATA_CSV, IMAGES_DIR
 
@@ -17,14 +18,6 @@ try:
     HF_DATASETS_AVAILABLE = True
 except ImportError:
     HF_DATASETS_AVAILABLE = False
-
-# Optional: requests para descargar imágenes remotas
-try:
-    import requests
-
-    REQUESTS_AVAILABLE = True
-except ImportError:
-    REQUESTS_AVAILABLE = False
 
 
 def load_pairs_from_csv(csv_path: str = DATA_CSV) -> pd.DataFrame:
@@ -43,14 +36,30 @@ def load_pairs_from_csv(csv_path: str = DATA_CSV) -> pd.DataFrame:
     return df
 
 
+# Mapeo de códigos de diagnóstico a nombres legibles en español
+_DX_LABELS: dict[str, str] = {
+    "akiec": "Queratosis actínica / Carcinoma intraepitelial",
+    "bcc": "Carcinoma basocelular",
+    "bkl": "Queratosis benigna",
+    "df": "Dermatofibroma",
+    "mel": "Melanoma",
+    "nv": "Nevo melanocítico",
+    "vasc": "Lesión vascular",
+    "actinic_keratoses": "Queratosis actínica",
+}
+
+
 def download_sample_nih(
     n_samples: int = 200,
-    dataset_name: str = "ud-medical/nih-chest-x-ray-dataset",
+    dataset_name: str = "marmal88/skin_cancer",
 ) -> str | None:
     """
-    Descarga un pequeño sample del NIH-like chest x-ray dataset usando
-    Hugging Face datasets, guarda n_samples imágenes en ./images/ y crea
-    dataset/labels.csv con columnas image_path,diagnostico para pruebas rápidas.
+    Descarga un pequeño sample de un dataset médico desde Hugging Face,
+    guarda n_samples imágenes en ./images/ y crea dataset/labels.csv
+    con columnas image_path,diagnostico para pruebas rápidas.
+
+    Por defecto usa 'marmal88/skin_cancer' (HAM10000 - dermatología).
+    Campos esperados: image (PIL), dx (diagnóstico).
 
     Retorna la ruta al CSV generado o None si falla.
     """
@@ -58,9 +67,6 @@ def download_sample_nih(
         print(
             "Hugging Face 'datasets' no está instalado. Ejecuta: pip install datasets"
         )
-        return None
-    if not REQUESTS_AVAILABLE:
-        print("La librería 'requests' no está instalada. Ejecuta: pip install requests")
         return None
 
     os.makedirs(IMAGES_DIR, exist_ok=True)
@@ -71,11 +77,13 @@ def download_sample_nih(
     )
     try:
         ds = load_dataset(dataset_name, split="train")
+        # Shuffle para obtener diversidad de diagnósticos en el sample
+        ds = ds.shuffle(seed=42)
     except Exception as e:
         print("No se pudo cargar el dataset desde HF:", e)
         print(
             "Prueba manualmente a descargar un dataset público "
-            "(e.g., NIH via Kaggle) y crea dataset/labels.csv"
+            "y crea dataset/labels.csv"
         )
         return None
 
@@ -85,31 +93,24 @@ def download_sample_nih(
         if count >= n_samples:
             break
         try:
-            img_field = _extract_image_field(item)
-            img_path_val = _resolve_image_path(img_field, count)
-            if img_path_val is None:
+            # Extraer imagen (PIL Image)
+            pil_img = _extract_pil_image(item)
+            if pil_img is None:
                 continue
 
+            # Guardar imagen a disco
+            out_path = os.path.join(IMAGES_DIR, f"sample_{count:05d}.png")
+            pil_img.save(out_path)
+
+            # Extraer diagnóstico
             diag = _extract_diagnosis(item)
 
-            # Si path es remoto (http/https), descargar
-            if isinstance(img_path_val, str) and img_path_val.startswith("http"):
-                img_path_val = _download_remote_image(img_path_val, count)
-                if img_path_val is None:
-                    continue
-            elif isinstance(img_path_val, str) and os.path.exists(img_path_val):
-                out_path = os.path.join(IMAGES_DIR, f"nih_sample_{count:05d}.png")
-                try:
-                    copyfile(img_path_val, out_path)
-                    img_path_val = out_path
-                except Exception:
-                    continue
-            else:
-                continue
-
-            rows.append({"image_path": img_path_val, "diagnostico": str(diag)})
+            rows.append({"image_path": out_path, "diagnostico": str(diag)})
             count += 1
-        except Exception:
+            if count % 50 == 0:
+                print(f"  Procesados {count}/{n_samples} ejemplos...")
+        except Exception as e:
+            print(f"  Advertencia: error procesando item {count}: {e}")
             continue
 
     if len(rows) == 0:
@@ -136,51 +137,28 @@ def download_sample_nih(
 # --------------- Helpers internos ---------------
 
 
-def _extract_image_field(item: dict) -> object:
-    """Heurística para localizar la imagen en un item del dataset."""
-    for key in ("image", "img", "image_path"):
-        if key in item:
-            return item[key]
+def _extract_pil_image(item: dict) -> Image.Image | None:
+    """Extrae una imagen PIL desde un item del dataset HF."""
+    for key in ("image", "img", "photo"):
+        if key in item and item[key] is not None:
+            val = item[key]
+            if isinstance(val, Image.Image):
+                return val
+            # Si es dict con 'bytes', reconstruir
+            if isinstance(val, dict) and "bytes" in val:
+                return Image.open(io.BytesIO(val["bytes"]))
     return None
-
-
-def _resolve_image_path(img_field: object, index: int) -> str | None:
-    """Resuelve el campo de imagen a un path utilizable."""
-    if img_field is None:
-        return None
-    if isinstance(img_field, dict) and "path" in img_field:
-        return img_field["path"]
-    if isinstance(img_field, str):
-        return img_field
-    # Intentar guardar como PIL Image
-    try:
-        out_path = os.path.join(IMAGES_DIR, f"nih_sample_{index:05d}.png")
-        img_field.save(out_path)  # type: ignore[union-attr]
-        return out_path
-    except Exception:
-        return None
 
 
 def _extract_diagnosis(item: dict) -> str:
-    """Extrae el texto de diagnóstico/finding del item."""
-    for key in ("finding", "conclusion", "label", "labels", "diagnosis", "report"):
-        if key in item and item[key]:
-            diag = item[key]
-            if isinstance(diag, list):
-                return ", ".join(map(str, diag))
-            return str(diag)
+    """Extrae el texto de diagnóstico del item, con mapeo a nombres legibles."""
+    for key in ("dx", "diagnosis", "finding", "conclusion", "label", "labels", "report"):
+        if key in item and item[key] is not None:
+            raw = item[key]
+            if isinstance(raw, list):
+                raw = ", ".join(map(str, raw))
+            else:
+                raw = str(raw)
+            # Intentar mapear a nombre legible
+            return _DX_LABELS.get(raw, raw)
     return "no_label"
-
-
-def _download_remote_image(url: str, index: int) -> str | None:
-    """Descarga una imagen remota y la guarda localmente."""
-    try:
-        resp = requests.get(url, timeout=30)  # type: ignore[union-attr]
-        if resp.status_code == 200:
-            out_path = os.path.join(IMAGES_DIR, f"nih_sample_{index:05d}.png")
-            with open(out_path, "wb") as f:
-                f.write(resp.content)
-            return out_path
-    except Exception:
-        pass
-    return None

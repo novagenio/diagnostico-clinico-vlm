@@ -50,9 +50,17 @@ def train_simple_classifier(
     y = np.array([label2id[label] for label in labels])
     x = img_embs
 
+    if len(uniq) < 2:
+        print(
+            f"Advertencia: solo se encontró 1 clase ({uniq}). "
+            "Se requieren al menos 2 clases para entrenar el clasificador."
+        )
+        clf = LogisticRegression(max_iter=1000)
+        return clf, label2id
+
     clf = LogisticRegression(max_iter=1000)
     clf.fit(x, y)
     preds = clf.predict(x)
     acc = accuracy_score(y, preds)
-    print("Clasificador entrenado. Accuracy (train):", acc)
+    print(f"Clasificador entrenado ({len(uniq)} clases). Accuracy (train): {acc:.4f}")
     return clf, label2id
