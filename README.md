@@ -25,6 +25,7 @@ diagnostico-clinico-vlm/
 │       ├── indexer.py           # Construcción de índice FAISS
 │       ├── search.py            # Búsqueda por imagen y texto
 │       ├── evaluation.py        # Métricas y clasificador
+│       ├── generative_diagnosis.py # Diagnóstico con IA generativa (GPT-4o)
 │       └── pipeline.py          # Pipeline principal
 ├── dataset/                     # CSV con pares imagen-diagnóstico
 ├── embeddings/                  # Embeddings generados (.npz)
@@ -73,6 +74,8 @@ python -c "from diagnostico_clinico_vlm.encoders import load_clip_model; model =
 
 ## Funcionalidades
 
+### Retrieval y Embeddings
+
 | Función | Descripción |
 |---------|-------------|
 | `download_sample_nih()` | Descarga sample NIH desde Hugging Face |
@@ -83,6 +86,50 @@ python -c "from diagnostico_clinico_vlm.encoders import load_clip_model; model =
 | `search_by_text()` | Búsqueda por texto de diagnóstico |
 | `precision_at_k()` | Evaluación de retrieval |
 | `train_simple_classifier()` | Clasificador supervisado simple |
+
+### Diagnóstico con IA Generativa (GPT-4o)
+
+| Función | Descripción |
+|---------|-------------|
+| `generate_diagnosis_from_image()` | Diagnóstico por análisis visual directo con GPT-4o vision |
+| `generate_diagnosis_from_rag()` | Diagnóstico generativo basado en casos similares recuperados (RAG) |
+| `generate_combined_diagnosis()` | Diagnóstico combinado (visión + RAG) — **método recomendado** |
+
+#### Modos de Diagnóstico Generativo
+
+1. **Solo visión** (`generate_diagnosis_from_image`): Envía la imagen médica directamente a GPT-4o para obtener un análisis visual con diagnósticos diferenciales.
+
+2. **Solo RAG** (`generate_diagnosis_from_rag`): Usa los casos similares recuperados por FAISS como contexto para que el LLM genere un diagnóstico estructurado.
+
+3. **Combinado** (`generate_combined_diagnosis`): Combina ambos enfoques — el modelo analiza la imagen y los casos similares simultáneamente para producir el diagnóstico más completo. **Este es el método recomendado.**
+
+#### Ejemplo de uso
+
+```python
+from diagnostico_clinico_vlm import (
+    generate_diagnosis_from_image,
+    generate_diagnosis_from_rag,
+    generate_combined_diagnosis,
+)
+
+# Diagnóstico por visión directa
+diagnostico = generate_diagnosis_from_image("ruta/a/imagen_medica.png")
+
+# Diagnóstico basado en RAG (requiere casos similares del sistema de búsqueda)
+diagnostico_rag = generate_diagnosis_from_rag(
+    similar_cases=resultados_busqueda,
+    query_description="Lesión cutánea en brazo derecho",
+)
+
+# Diagnóstico combinado (visión + RAG) — RECOMENDADO
+diagnostico_completo = generate_combined_diagnosis(
+    image_path="ruta/a/imagen_medica.png",
+    similar_cases=resultados_busqueda,
+    query_description="Lesión cutánea en brazo derecho",
+)
+```
+
+> **IMPORTANTE**: Los diagnósticos generados son orientativos y NO reemplazan el juicio clínico de un profesional médico. Siempre consulte con un especialista.
 
 ## Buenas prácticas
 
