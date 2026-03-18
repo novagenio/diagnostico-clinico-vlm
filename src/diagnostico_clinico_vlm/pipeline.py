@@ -1,6 +1,8 @@
 """
 Pipeline principal: orquesta todo el flujo de Diagnóstico Clínico VLM.
 
+Incluye diagnóstico con IA generativa (GPT-4o vision + RAG).
+
 Uso:
     python -m diagnostico_clinico_vlm.pipeline
 """
@@ -11,6 +13,11 @@ from .config import EMBEDDINGS_FILE
 from .data_loader import download_sample_nih, load_pairs_from_csv
 from .encoders import image_to_embedding, load_clip_model
 from .evaluation import precision_at_k, train_simple_classifier
+from .generative_diagnosis import (
+    generate_combined_diagnosis,
+    generate_diagnosis_from_image,
+    generate_diagnosis_from_rag,
+)
 from .indexer import build_and_save_embeddings, build_faiss_index, load_embeddings
 from .search import search_by_image, search_by_text
 from .utils import ensure_env_key
@@ -19,7 +26,7 @@ from .utils import ensure_env_key
 def main(use_sample: bool = True) -> None:
     """
     Orquesta todo el pipeline y, si use_sample=True, intenta descargar
-    un sample desde HF.
+    un sample desde HF. Incluye diagnóstico generativo con GPT-4o.
     """
     # 1) Configuración clave OpenAI
     key = ensure_env_key()
@@ -89,14 +96,64 @@ def main(use_sample: bool = True) -> None:
                 f"-> {r['metadata'].get('diagnostico')}"
             )
 
-    # 11) Checklist final
-    print("\nChecklist de buenas prácticas (verifica cada punto manualmente):")
+    # ── Diagnóstico con IA Generativa ──────────────────────────────────
+
+    if not key:
+        print(
+            "\nSe omite el diagnóstico generativo porque OPENAI_API_KEY "
+            "no está configurada."
+        )
+    else:
+        print("\n" + "=" * 70)
+        print("  DIAGNÓSTICO CON IA GENERATIVA (GPT-4o)")
+        print("=" * 70)
+
+        # 11) Diagnóstico generativo solo por imagen (GPT-4o vision)
+        if os.path.exists(sample_image):
+            print("\n[11] Diagnóstico generativo por análisis visual directo:")
+            print(f"     Imagen: {sample_image}")
+            try:
+                diag_vision = generate_diagnosis_from_image(sample_image)
+                print(diag_vision)
+            except Exception as e:
+                print(f"     Error en diagnóstico por visión: {e}")
+
+        # 12) Diagnóstico generativo basado en RAG (casos similares)
+        print("\n[12] Diagnóstico generativo basado en casos similares (RAG):")
+        try:
+            diag_rag = generate_diagnosis_from_rag(
+                similar_cases=res,
+                query_description="Imagen dermatológica de la muestra de prueba",
+            )
+            print(diag_rag)
+        except Exception as e:
+            print(f"     Error en diagnóstico RAG generativo: {e}")
+
+        # 13) Diagnóstico combinado (visión + RAG) — método recomendado
+        if os.path.exists(sample_image):
+            print("\n[13] Diagnóstico combinado (visión + RAG) — RECOMENDADO:")
+            try:
+                diag_combined = generate_combined_diagnosis(
+                    image_path=sample_image,
+                    similar_cases=res,
+                    query_description="Imagen dermatológica de la muestra de prueba",
+                )
+                print(diag_combined)
+            except Exception as e:
+                print(f"     Error en diagnóstico combinado: {e}")
+
+    # 14) Checklist final
+    print("\n" + "=" * 70)
+    print("Checklist de buenas prácticas (verifica cada punto manualmente):")
     print("- Anonimización de PHI: revisa tu CSV y metadatos. (NO automatizado aquí)")
     print("- Normalización de embeddings: (textos e imágenes L2-normalizados)")
     print("- Registro de metadatos y trazabilidad: (metadata guardada junto a embeddings)")
     print("- Versionado de modelos: recuerda anotar MODEL_CLIP y OPENAI_MODEL usados.")
+    print("- Modelo generativo: GPT-4o para diagnóstico con IA generativa.")
     print("- Seguridad de claves: usa variables de entorno o secret manager en producción.")
     print("- Evaluación clínica: coordinar con especialistas para validar resultados.")
+    print("- IMPORTANTE: Los diagnósticos generados son orientativos y NO reemplazan")
+    print("  el juicio clínico de un profesional médico.")
 
 
 if __name__ == "__main__":
